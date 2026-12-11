@@ -1,8 +1,6 @@
 import 'dotenv/config';
 import http from 'node:http';
 import cron from 'node-cron';
-import { config } from './config.js';
-import { runWeeklyAutomation } from './cron.js';
 
 const port = Number(process.env.PORT ?? 3000);
 let running = false;
@@ -14,6 +12,9 @@ async function runOnce(): Promise<void> {
   }
   running = true;
   try {
+    // Load the automation only when it is invoked. This keeps /health available
+    // while deployment secrets are being configured in the hosting environment.
+    const [{ runWeeklyAutomation }] = await Promise.all([import('./cron.js')]);
     await runWeeklyAutomation();
   } finally {
     running = false;
@@ -27,8 +28,27 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.url === '/ready' && req.method === 'GET') {
+    const required = [
+      'SUPABASE_URL',
+      'SUPABASE_SERVICE_ROLE_KEY',
+      'OPENAI_API_KEY',
+      'BANNERBEAR_API_KEY',
+      'BANNERBEAR_TEMPLATE_ID',
+      'CRON_SECRET'
+    ];
+    const missing = required.filter((name) => !process.env[name]);
+    res.writeHead(missing.length ? 503 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      ready: missing.length === 0,
+      missing
+    }));
+    return;
+  }
+
   if (req.url === '/api/cron' && (req.method === 'GET' || req.method === 'POST')) {
-    if (req.headers.authorization !== `Bearer ${config.cronSecret}`) {
+    const cronSecret = process.env.CRON_SECRET;
+    if (!cronSecret || req.headers.authorization !== `Bearer ${cronSecret}`) {
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'Unauthorized' }));
       return;
